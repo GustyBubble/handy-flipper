@@ -156,6 +156,7 @@ input[type=range]{width:100%;accent-color:var(--red);min-height:32px}
  <div class="status" id="status">Bereit – wirf!</div>
  <div class="row"><button class="btn ghost sm" id="bQuit">Beenden</button><button class="btn yel sm" id="bSim">Test-Trick</button></div>
  <div class="debug" id="debug"></div>
+ <button class="btn ghost sm" id="bRec" hidden>Letzten Wurf kopieren (Sensor-Rohdaten)</button>
 </div></section>
 
 <section id="vs" class="screen"><div class="wrap">
@@ -199,6 +200,7 @@ input[type=range]{width:100%;accent-color:var(--red);min-height:32px}
   <label class="f">Fang-Schwelle: <span id="vCatch"></span><input type="range" id="sCatch" min="10" max="25" step="0.5"></label>
   <p class="hint">Ab diesem Stoß (m/s²) gilt das Handy als gefangen.</p>
   <div class="tg">Sensor-Debug<div class="seg" id="sDebug"><button data-v="1">An</button><button data-v="0">Aus</button></div></div>
+  <p class="hint">Zeigt beim Spielen die Messwerte und einen Knopf, mit dem du die Rohdaten deines letzten Wurfs kopieren und verschicken kannst – hilft, falsch erkannte Tricks zu reparieren.</p>
  </div>
  <button class="btn ghost sm" id="sReset">Highscores löschen</button>
  <button class="btn red" data-go="home">Fertig</button>
@@ -243,7 +245,7 @@ function rmat(q){const[w,x,y,z]=q;return[[1-2*(y*y+z*z),2*(x*y-w*z),2*(x*z+w*y)]
 function css(q){const r=rmat(q),s=[1,-1,1],m=(i,j)=>(r[i][j]*s[i]*s[j]).toFixed(4);return`matrix3d(${m(0,0)},${m(1,0)},${m(2,0)},0,${m(0,1)},${m(1,1)},${m(2,1)},0,${m(0,2)},${m(1,2)},${m(2,2)},0,0,0,0,1)`}
 
 /* ---------- Trick-Erkennung ---------- */
-const D={st:'ground',armed:false,clk:0,wall:0,rate:.016,dt:.016,g:[0,0,-9.81],buf:[],low:0,air:null,coolT:0,cg:[0,0,0],cn:0,cw:0,cwn:0,a:0,w:0,got:false,peak:0,lastDot:null,lastW:null,lastMax:null};
+const D={st:'ground',armed:false,clk:0,wall:0,rate:.016,dt:.016,g:[0,0,-9.81],buf:[],low:0,air:null,coolT:0,cg:[0,0,0],cn:0,cw:0,cwn:0,a:0,w:0,got:false,peak:0,lastDot:null,lastW:null,lastMax:null,lastAng:null,rec:[],lastRec:null};
 // Fliehkraft: Der Beschleunigungssensor sitzt nicht im Schwerpunkt. Dreht das Handy mit ω (rad/s),
 // misst er ω²·r zusätzlich – bei einem schnellen Flip schnell 10–40 m/s². Ohne Ausgleich sieht das
 // wie ein Fang aus (Trick wird abgeschnitten) oder verhindert den Absprung.
@@ -266,12 +268,21 @@ function onMotion(e){
  if(wd>.002&&wd<.2)D.rate+=(wd-D.rate)*.1;
  let iv=+e.interval||0;if(iv>=1)iv/=1000;
  const dt=iv>.002&&iv<.1&&iv/D.rate>.5&&iv/D.rate<2?iv:(wd>.002?wd:D.rate);
+ // Rohdaten der letzten ~6 s mitschreiben (nur echte Sensordaten), damit ein Wurf geteilt und nachgespielt werden kann
+ const R2=v=>Math.round((+v||0)*100)/100;
+ D.rec.push([Math.round(wd*1e4)/10,+e.interval||0,R2(a.x),R2(a.y),R2(a.z),R2(r.beta),R2(r.gamma),R2(r.alpha)]);if(D.rec.length>400)D.rec.shift();
  process(dt,a.x,a.y,a.z,r.beta||0,r.gamma||0,r.alpha||0);
 }
 function integ(A,dt,wx,wy,wz,t){
  A.ang[0]+=wx*dt;A.ang[1]+=wy*dt;A.ang[2]+=wz*dt;
  const m=A.wMax;m[0]=Math.max(m[0],Math.abs(wx));m[1]=Math.max(m[1],Math.abs(wy));m[2]=Math.max(m[2],Math.abs(wz));
  A.wPk=Math.max(A.wPk,Math.hypot(wx,wy,wz));
+ // Zerlegung wie beim Skaten: Spin (Shove-it) um die SENKRECHTE im Raum, Flips um die eigenen Achsen.
+ // Früher wurde der Spin um die Handy-Achse z gezählt – kippt die beim Flip mit, rechnet er sich auf 0
+ // raus (Tre Flip → Kickflip, 360 Backflip → Backflip).
+ const r=rmat(A.q),u=A.u,ub=[0,1,2].map(j=>r[0][j]*u[0]+r[1][j]*u[1]+r[2][j]*u[2]); // Senkrechte im Handy-System
+ const sp=wx*ub[0]+wy*ub[1]+wz*ub[2];A.spin+=sp*dt;
+ A.fl[0]+=(wx-sp*ub[0])*dt;A.fl[1]+=(wy-sp*ub[1])*dt;A.fl[2]+=(wz-sp*ub[2])*dt;
  const k=Math.PI/180*dt,x=wx*k,y=wy*k,z=wz*k,th=Math.hypot(x,y,z);
  if(th>1e-9){const s=Math.sin(th/2)/th;A.q=qn(qmul(A.q,[Math.cos(th/2),x*s,y*s,z*s]))}
  A.frames.push({t:Math.max(0,t-A.t0),q:A.q.slice()});
@@ -303,7 +314,9 @@ function process(dt,ax,ay,az,wx,wy,wz){
 }
 function takeoff(){
  const t0=D.low-.03;D.st='air';
- D.air={t0,ang:[0,0,0],q:[1,0,0,0],frames:[{t:0,q:[1,0,0,0]}],g0:D.g.slice(),still:0,T:0,wMax:[0,0,0],wPk:0};
+ // Senkrechte = Richtung der Schwerkraft vor dem Wurf, Vorzeichen so, dass sie zum Display zeigt (iOS/Android melden sie umgekehrt)
+ const gn=Math.hypot(...D.g)||1,us=D.g[2]<0?-1:1,u=D.g.map(v=>v/gn*us);
+ D.air={t0,ang:[0,0,0],q:[1,0,0,0],frames:[{t:0,q:[1,0,0,0]}],g0:D.g.slice(),u,spin:0,fl:[0,0,0],still:0,T:0,wMax:[0,0,0],wPk:0};
  for(const b of D.buf)if(b.t>=D.low-.08)integ(D.air,b.dt,b.wx,b.wy,b.wz,b.t);
  D.buf=[];sfx.up();setStatus('In der Luft …');
 }
@@ -317,7 +330,11 @@ function finish(){
  // Liegt das Handy danach komplett still (Bett/Boden), wurde es nicht gefangen – eine Hand zittert immer etwas
  const still=D.cwn>5?D.cw/D.cwn:null;
  D.lastDot=dot;D.lastW=still;D.lastMax=A.wMax;
- onTrick(classify(A,dot,still));
+ const tr=classify(A,dot,still);
+ if(!A.sim&&D.rec.length)D.lastRec={v:1,ua:navigator.userAgent,cfg:{freeA:cfg.freeA,catchA:cfg.catchA,stance:cfg.stance,strict:cfg.strict},
+  res:{name:tr.name,landed:tr.landed,why:tr.why,air:Math.round(A.T*1000)/1000,ang:D.lastAng,dot:dot==null?null:Math.round(dot*100)/100,still:still==null?null:Math.round(still*10)/10},
+  cols:'wall_ms,interval,ax,ay,az,beta,gamma,alpha',s:D.rec.slice()};
+ onTrick(tr);
 }
 const PRE=['','','Double ','Triple ','Quad ','Quint '];
 const P=n=>n>=2?(PRE[n]||n+'x '):'';
@@ -335,10 +352,14 @@ function trickName(f,t,h,kick,fs,front){
  return(fs?'FS ':'BS ')+deg+' Shove-it';
 }
 function classify(A,dot,still){
- const s=cfg.stance,ax=A.ang[0],ay=A.ang[1]*s,az=A.ang[2]*s;
- const f=Math.floor((Math.abs(ay)+100)/360),t=Math.floor((Math.abs(ax)+100)/360),h=Math.floor((Math.abs(az)+50)/180);
- const name=trickName(f,t,h,ay>0,az>0,ax>0);
- const rot=Math.round(Math.abs(ax)+Math.abs(ay)+Math.abs(az));
+ const s=cfg.stance,fx=A.fl[0],fy=A.fl[1]*s,sp=A.spin*s;
+ // Flips: Gesamtwinkel um die Achse in der Handy-Ebene; Richtung entscheidet Kick/Heel (Längsachse),
+ // Front/Back (Querachse) oder schräg dazwischen (Hardflip/Inward Heelflip)
+ const fa=Math.hypot(A.fl[0],A.fl[1],A.fl[2]),n=Math.floor((fa+100)/360),al=Math.atan2(Math.abs(fx),Math.abs(fy))*180/Math.PI;
+ const f=n&&al<60?n:0,t=n&&al>30?n:0,h=Math.floor((Math.abs(sp)+50)/180);
+ const name=trickName(f,t,h,fy>0,sp>0,fx>0);
+ const rot=Math.round(fa+Math.abs(sp));
+ D.lastAng={spin:Math.round(sp),flip:Math.round(fa),dir:Math.round(al)};
  let pts=0;
  if(name!=='Toss'){const axes=(f>0)+(t>0)+(h>0);pts=(f*100+t*120+h*45)*(axes===3?2.2:axes===2?1.5:1)+A.T*120;}
  let landed=true,why='';
@@ -354,17 +375,23 @@ function simTrick(){
  if(!D.armed||D.st!=='ground'){setStatus(D.armed?'Moment …':'Erst „Bereit“ tippen');return}
  initAudio();G.simUsed=true;
  const O=[[0,1,0],[0,-1,0],[0,0,.5],[0,0,-.5],[0,0,1],[0,1,.5],[0,1,1],[0,-1,1],[1,0,0],[-1,0,0],[0,2,0],[1,1,0],[0,-1,-.5],[0,0,2],[0,2,1],[0,0,0],[0,.5,0],[.5,0,0]];
- const o=O[Math.random()*O.length|0],T=.35+Math.random()*.35,st=.01,g0=[0,0,-9.81];
- D.g=g0.slice();const w=o.map(v=>v*360/T+(Math.random()-.5)*20);
- // In der Luft misst der Sensor nur die Fliehkraft ω×(ω×r) – Sensor sitzt 1,2 cm/3 cm neben dem Schwerpunkt
- const wr=w.map(v=>v*Math.PI/180),cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],fa=cr(wr,cr(wr,[.012,.03,0]));
+ // o = [Front/Back-Flips, Kick/Heel-Flips, Spin um die Senkrechte] in Umdrehungen.
+ // Bewegung wie ein echter Trick: Flip um EINE Achse in der Handy-Ebene, Spin um die Senkrechte im Raum.
+ const o=O[Math.random()*O.length|0],T=.35+Math.random()*.35,st=.01,g0=[0,0,-9.81],N=Math.round(T/st),R=Math.PI/180;
+ D.g=g0.slice();
+ const cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+ const rd=(v,a,th)=>{const c=Math.cos(th),s=Math.sin(th),d=v[0]*a[0]+v[1]*a[1]+v[2]*a[2],x=cr(a,v);return v.map((e,i)=>e*c+x[i]*s+a[i]*d*(1-c))};
+ const fn=Math.hypot(o[0],o[1]),ax=fn?[o[0]/fn,o[1]/fn,0]:[1,0,0];
+ const fr=Math.max(Math.abs(o[0]),Math.abs(o[1]))*360/T*(1+(Math.random()-.5)*.06),sr=o[2]*360/T*(1+(Math.random()-.5)*.06); // °/s
  for(let i=0;i<5;i++)process(st,...g0,0,0,0);
- for(let i=0;i<T/st;i++)process(st,fa[0],fa[1],fa[2],w[0],w[1],w[2]);
+ for(let i=0;i<N;i++){
+  const ub=rd([0,0,1],ax,-fr*R*i*st),w=[0,1,2].map(k=>ax[k]*fr+ub[k]*sr);
+  // In der Luft misst der Sensor nur die Fliehkraft ω×(ω×r) – Sensor sitzt 1,2 cm/3 cm neben dem Schwerpunkt
+  const wr=w.map(v=>v*R),fa=cr(wr,cr(wr,[.012,.03,0]));
+  process(st,fa[0],fa[1],fa[2],w[0],w[1],w[2]);
+ }
  if(D.air)D.air.sim=true;
- // Endlage berechnen (Schwerkraft im Handy-Koordinatensystem)
- let q=[1,0,0,0];const k=Math.PI/180*T,x=w[0]*k,y=w[1]*k,z=w[2]*k,th=Math.hypot(x,y,z);
- if(th>1e-9){const s=Math.sin(th/2)/th;q=[Math.cos(th/2),x*s,y*s,z*s]}
- const r=rmat(q),ge=[0,1,2].map(j=>r[0][j]*g0[0]+r[1][j]*g0[1]+r[2][j]*g0[2]);
+ const ge=rd(g0,ax,-fr*R*N*st); // Schwerkraft im Handy beim Fang
  for(let i=0;i<3;i++)process(st,0,0,20,0,0,0);
  for(let i=0;i<60;i++)process(st,...ge,(Math.random()-.5)*8,(Math.random()-.5)*8,(Math.random()-.5)*8);
 }
@@ -503,6 +530,13 @@ $('bQuit').onclick=()=>{
  overlay('Abbrechen?','Der aktuelle Durchgang wird nicht gewertet.','Ja, zum Menü',()=>{G.run=null;G.combo=null;show('home')},'Weiterspielen',()=>{D.armed=was});
 };
 $('bSim').onclick=simTrick;
+$('bRec').onclick=async()=>{
+ const L=D.lastRec;if(!L){setStatus('Noch kein echter Wurf aufgezeichnet – erst werfen');return}
+ const txt='FLIPPRO1 '+JSON.stringify(L);
+ try{await navigator.clipboard.writeText(txt);setStatus('Wurf kopiert ('+L.res.name+') – jetzt einfügen und schicken');return}catch(e){}
+ try{if(navigator.share){await navigator.share({title:'Flip Pro Wurf',text:txt});return}}catch(e){if(e&&e.name==='AbortError')return}
+ window.prompt('Kopieren:',txt);
+};
 
 /* ---------- Versus-Setup ---------- */
 let vsMode='duel';
@@ -531,7 +565,7 @@ function seg(id,val,on){const el=$(id);const paint=v=>el.querySelectorAll('butto
 function renderSet(){
  $('sName').value=cfg.name;$('sName').oninput=e=>{cfg.name=e.target.value.trim()||'Spieler 1';saveCfg()};
  seg('sStance',cfg.stance,v=>cfg.stance=+v);seg('sStrict',cfg.strict?1:0,v=>cfg.strict=v==='1');seg('sVoice',cfg.voice?1:0,v=>cfg.voice=v==='1');seg('sSound',cfg.sound?1:0,v=>cfg.sound=v==='1');
- seg('sDebug',cfg.debug?1:0,v=>{cfg.debug=v==='1';$('debug').classList.toggle('on',cfg.debug)});
+ seg('sDebug',cfg.debug?1:0,v=>{cfg.debug=v==='1';$('debug').classList.toggle('on',cfg.debug);$('bRec').hidden=!cfg.debug});
  const rf=$('sFree'),rc=$('sCatch');rf.value=cfg.freeA;rc.value=cfg.catchA;
  const lab=()=>{$('vFree').textContent=dec(cfg.freeA,2)+' m/s²';$('vCatch').textContent=dec(cfg.catchA,1)+' m/s²'};lab();
  rf.oninput=()=>{cfg.freeA=+rf.value;lab();saveCfg()};rc.oninput=()=>{cfg.catchA=+rc.value;lab();saveCfg()};
@@ -546,7 +580,7 @@ document.addEventListener('click',async e=>{
  if(g==='jam'){await prep();goJam()}else if(g==='run'){await prep();goRun()}
  else if(g==='duel'||g==='skate')goVs(g);else show(g);
 });
-$('debug').classList.toggle('on',cfg.debug);
+$('debug').classList.toggle('on',cfg.debug);$('bRec').hidden=!cfg.debug;
 
 /* ---------- Render-Loop ---------- */
 const phone=$('phone'),shadow=$('shadow');
@@ -561,6 +595,7 @@ function tick(){
  if(G.run){const left=G.run.end-t,s=Math.max(0,Math.ceil(left));if(s!==G.run.last){G.run.last=s;$('pTime').textContent=s;if(s<=3&&s>0)sfx.tick()}if(left<=0&&D.st==='ground')endRun()}
  if(cfg.debug){const m=D.lastMax;$('debug').textContent=`|a| ${D.a.toFixed(2)} m/s²   |ω| ${D.w.toFixed(0)} °/s   ${Math.round(1/D.rate)} Hz, dt ${(D.dt*1000).toFixed(1)} ms\nstate ${D.st}   armed ${D.armed}   sensor ${D.got?'ok':'–'}\nfree < ${cfg.freeA}   catch > ${cfg.catchA}   peak ${D.peak.toFixed(1)}
 letzter Fang: Lage ${D.lastDot==null?'–':D.lastDot.toFixed(2)} (≥0,80 = gelandet)   Zittern ${D.lastW==null?'–':D.lastW.toFixed(1)} °/s (<1,5 = liegt)
+letzter Flug: Spin ${D.lastAng?D.lastAng.spin+'°':'–'}   Flip ${D.lastAng?D.lastAng.flip+'° (Achse '+D.lastAng.dir+'°: 0 = Kick/Heel, 90 = Front/Back)':'–'}
 letzter Flug ω max x/y/z: ${m?m.map(v=>v.toFixed(0)).join(' / ')+' °/s'+(Math.max(...m)>=SAT?'  ⚠ Gyro am Limit, Drehung evtl. zu niedrig gezählt':''):'–'}`}
  requestAnimationFrame(tick);
 }
